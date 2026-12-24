@@ -1,18 +1,4 @@
-"""
-SLSIM_MCMC_B.py  —  Opción B: Ciego + Comparación completa
-===========================================================
-Corre detección del anillo y MCMC para las 5 bandas de cada sistema.
-Al final compara con los valores verdaderos del FITS header
-Y con los parámetros verdaderos del modelo EPL extraídos de
-Al final compara con los valores verdaderos del FITS header.
-
-CORRECCIONES aplicadas:
-  - MCMC con supersampling para imágenes delta PSF
-  - Extracción robusta de cadenas y sigma por nombre de parámetro
-  - Mejor init del PSO: sigma más amplio para explorar bien
-"""
-
-import os, time
+import time
 import numpy as np
 import pandas as pd
 from pathlib import Path
@@ -28,13 +14,9 @@ from lenstronomy.ImSim.image_model import ImageModel
 from lenstronomy.Workflow.fitting_sequence import FittingSequence
 
 
-# ╔══════════════════════════════════════════════════════════════════╗
-# ║   CONFIGURACIÓN                                                  ║
-# ╚══════════════════════════════════════════════════════════════════╝
-
 FITS_DIR   = Path("fits")
 
-N_SISTEMAS   = None           # None = todos
+N_SISTEMAS   = None
 BANDS_TO_RUN = ["g", "r", "i", "z", "y"]
 ALL_BANDS    = ["g", "r", "i", "z", "y"]
 SAVE_ROOT    = Path("Resultados_lentes_real_1.0")
@@ -43,36 +25,18 @@ LENS_CONFIG  = "EPL"
 DETECTAR_ANILLO = True
 MCMC_HABILITADO = True
 
-# ── Hiperparámetros MCMC ──────────────────────────────────────────
-# IMPORTANTE: para imágenes delta PSF (sin ruido real), el PSO
-# necesita sigma amplio para no quedar atrapado en mínimos locales.
-# En el servidor sube pso_particles a 100 y mcmc_walkers a 64.
 CFG_MCMC = {
-    'pso_particles'   : 100,   # más partículas = mejor exploración global
+    'pso_particles'   : 100,
     'pso_iterations'  : 100,
-    'mcmc_walkers'    : 64,    # debe ser par y >= 2 * n_params (≈20)
-    'mcmc_burn'       : 50,    # más quema = mejor mezcla de cadenas
-    'mcmc_run'        : 200,   # más pasos = mejor estadística
+    'mcmc_walkers'    : 64,
+    'mcmc_burn'       : 50,
+    'mcmc_run'        : 200,
     'sigma_scale_pso' : 1.0,
-    'sigma_scale_mcmc': 0.05,  # más pequeño = mejor exploración local
+    'sigma_scale_mcmc': 0.05,
 }
 
-# Supersampling para imágenes delta PSF — CRÍTICO para convergencia
-# El dataset SLSim usa delta PSF (sin convolución), el modelo necesita
-# supersampling para reproducir la imagen correctamente.
-SUPERSAMPLING = 3   # 1 = sin supersampling, 3 = recomendado para delta PSF
+SUPERSAMPLING = 3
 
-
-# ╔══════════════════════════════════════════════════════════════════╗
-# ║   CARGAR selected_100_candidates.csv (parámetros verdaderos EPL)║
-# ╚══════════════════════════════════════════════════════════════════╝
-
-
-
-
-# ╔══════════════════════════════════════════════════════════════════╗
-# ║   BUSCAR FITS                                                   ║
-# ╚══════════════════════════════════════════════════════════════════╝
 
 if not FITS_DIR.exists():
     raise FileNotFoundError(f"No se encontró: {FITS_DIR}")
@@ -83,20 +47,14 @@ if not fits_files:
 if N_SISTEMAS is not None:
     fits_files = fits_files[:N_SISTEMAS]
 
-print("=" * 60)
-print(f"  SLSIM_MCMC_B  (ciego + comparación completa)")
+print("  SLSIM_MCMC_B  (ciego + comparación completa)")
 print(f"  Sistemas : {len(fits_files)}")
 print(f"  Bandas   : {BANDS_TO_RUN}")
 print(f"  MCMC     : {'Sí' if MCMC_HABILITADO else 'No'}")
 print(f"  Super    : {SUPERSAMPLING}x")
-print("=" * 60)
 
 SAVE_ROOT.mkdir(exist_ok=True)
 
-
-# ╔══════════════════════════════════════════════════════════════════╗
-# ║   FUNCIONES AUXILIARES                                          ║
-# ╚══════════════════════════════════════════════════════════════════╝
 
 def _get_band_image(cube, band):
     img = cube[ALL_BANDS.index(band)].astype(np.float64)
@@ -109,7 +67,6 @@ def _estimate_background(image, numPix):
         image[:margin,:].ravel(), image[-margin:,:].ravel(),
         image[:,:margin].ravel(), image[:,-margin:].ravel()])
     raw = float(np.std(borde))
-    # Para imágenes noise-free: forzar un mínimo que permita al MCMC funcionar
     return max(raw, image.max() * 5e-4, 1e-6)
 
 
@@ -158,7 +115,6 @@ def _fitzgibbon_ellipse_fit(x, y, w=None):
 
 
 def detect_einstein_ring(image, pixel_scale, fwhm, threshold_sigma=3.0):
-    """Detecta el anillo de Einstein desde píxeles. Sin parámetros externos."""
     ny,nx=image.shape; _nan=float("nan")
     cx0,cy0=nx/2.0,ny/2.0
     x_arr=(np.arange(nx)-cx0)*pixel_scale; y_arr=(np.arange(ny)-cy0)*pixel_scale
@@ -168,8 +124,6 @@ def detect_einstein_ring(image, pixel_scale, fwhm, threshold_sigma=3.0):
                            image[:,:margin].ravel(),image[:,-margin:].ravel()])
     rms_borde=max(float(np.std(borde)),1e-12)
     npix_brill=int((image>threshold_sigma*rms_borde).sum())
-    # r_excluir: excluye el núcleo de la lente. Para delta PSF,
-    # usamos un mínimo más pequeño para no perder anillos compactos.
     r_excluir=max(3.0*pixel_scale, 2.0*fwhm)
     r_max_img=(min(nx,ny)/2.0*0.82)*pixel_scale
     img_pos=np.clip(image,0.0,None)
@@ -264,15 +218,9 @@ def _build_fit_params(cfg_list):
 
 
 def _extract_sigma(scalars, param_name):
-    """
-    Extrae el sigma de un parámetro buscando de forma flexible en scalars.
-    Los nombres de parámetro en lenstronomy pueden variar según la versión.
-    """
-    # Búsqueda exacta primero
     for key in [f'sigma_{param_name}', f'mcmc_sigma_{param_name}']:
         if key in scalars and not np.isnan(scalars[key]):
             return scalars[key]
-    # Búsqueda parcial: cualquier clave sigma que contenga param_name
     for key, val in scalars.items():
         if 'sigma' in key and param_name in key and not np.isnan(float(val)):
             return float(val)
@@ -280,11 +228,6 @@ def _extract_sigma(scalars, param_name):
 
 
 def _estimate_gamma_from_image(image, pixel_scale):
-    """
-    Estima el índice de densidad γ desde el perfil radial de la imagen.
-    Un perfil más concentrado → γ > 2, más extendido → γ < 2.
-    Todo sale de la imagen, sin datos externos.
-    """
     ny, nx = image.shape
     cx0, cy0 = nx/2.0, ny/2.0
     x_arr = (np.arange(nx)-cx0)*pixel_scale
@@ -293,7 +236,6 @@ def _estimate_gamma_from_image(image, pixel_scale):
     rr = np.sqrt(xx**2+yy**2)
     img_pos = np.clip(image, 0.0, None)
 
-    # Perfil radial en anillos
     n_rbins = 60
     r_max = (min(nx,ny)/2.0*0.7)*pixel_scale
     r_edges = np.linspace(pixel_scale*2, r_max, n_rbins+1)
@@ -303,35 +245,26 @@ def _estimate_gamma_from_image(image, pixel_scale):
         mk = (rr>=r_edges[k])&(rr<r_edges[k+1])
         if mk.sum()>0: profile[k] = float(np.mean(img_pos[mk]))
 
-    # Ajuste log-log: log(I) = -γ*log(r) + const → pendiente = -γ
     mask = profile > 0
     if mask.sum() < 5:
-        return 2.0  # fallback isotermal
+        return 2.0
     try:
         log_r = np.log(r_cents[mask])
         log_I = np.log(profile[mask])
-        # Ajuste lineal robusto (ignorar outliers)
         coeffs = np.polyfit(log_r, log_I, 1)
         gamma_est = -float(coeffs[0])
-        # Acotar a rango físico razonable
         return float(np.clip(gamma_est, 1.5, 2.5))
     except Exception:
         return 2.0
 
 
 def _is_solution_physical(kr):
-    """
-    Verifica si el resultado del PSO es físicamente razonable.
-    Criterios: e1,e2 no extremos, gamma en rango razonable, theta_E positivo.
-    Sin datos externos — solo restricciones físicas universales.
-    """
     try:
         kl = kr.get('kwargs_lens', [{}])
         e1  = abs(float(kl[0].get('e1',  0.0)))
         e2  = abs(float(kl[0].get('e2',  0.0)))
         gam = float(kl[0].get('gamma', 2.0))
         tE  = float(kl[0].get('theta_E', 1.0))
-        # Rechazar si elipticidad extrema, gamma imposible, o theta_E negativo
         if e1 > 0.4 or e2 > 0.4:   return False
         if gam < 1.3 or gam > 2.7:  return False
         if tE <= 0.05:               return False
@@ -342,21 +275,10 @@ def _is_solution_physical(kr):
 
 def run_mcmc(image_obs, bg_rms, theta_E_init, src_amp,
              numPix, pixel_scale, fwhm, ra_at_xy_0, dec_at_xy_0, Mpix2coord):
-    """
-    Multi-start PSO + MCMC completamente ciego.
-
-    Estrategia de búsqueda robusta (sin datos externos):
-      1. Estima gamma desde el perfil radial de la imagen
-      2. Corre PSO con 3 inits aleatorios distintos, elige el mejor
-      3. Verifica que la solución sea físicamente razonable
-      4. Si no lo es, reintenta con sigma más amplio (hasta N_RETRY veces)
-      5. MCMC refina la mejor solución PSO
-    """
     _nan=float('nan'); exp_time=1.0; source_R=0.1
-    N_RETRY    = 3   # Reintentos si PSO da solución no física
-    N_STARTS   = 3   # Puntos de inicio PSO distintos (multi-start)
+    N_RETRY    = 3
+    N_STARTS   = 3
 
-    # ── 1. Estimar gamma desde la imagen ─────────────────────────
     gamma_est = _estimate_gamma_from_image(image_obs, pixel_scale)
     print(f"    γ estimado desde imagen: {gamma_est:.3f}")
 
@@ -374,10 +296,7 @@ def run_mcmc(image_obs, bg_rms, theta_E_init, src_amp,
     kw_joint= {'multi_band_list':[[kw_data,kw_psf,kw_num]],'multi_band_type':'single-band'}
     _empty  = [[],[],[],[],[]]
 
-    # ── 2. Multi-start PSO ────────────────────────────────────────
-    # Genera N_STARTS puntos de inicio distintos (todos desde la imagen)
-    # y se queda con el que tenga menor chi2
-    rng = np.random.default_rng(seed=42)  # reproducible, sin datos externos
+    rng = np.random.default_rng(seed=42)
 
     best_kr    = None
     best_logL  = -np.inf
@@ -385,13 +304,10 @@ def run_mcmc(image_obs, bg_rms, theta_E_init, src_amp,
 
     for attempt in range(N_RETRY):
         for start_i in range(N_STARTS):
-            # Perturbación aleatoria del init — exploración diferente cada vez
-            # Solo theta_E viene de la imagen; el resto es ruido aleatorio
             _e1_init  = float(rng.uniform(-0.15, 0.15))
             _e2_init  = float(rng.uniform(-0.15, 0.15))
             _g1_init  = float(rng.uniform(-0.05, 0.05))
             _g2_init  = float(rng.uniform(-0.05, 0.05))
-            # gamma init: usa estimado de la imagen + pequeña perturbación
             _gam_init = float(np.clip(gamma_est + rng.uniform(-0.2, 0.2), 1.5, 2.5))
 
             _LENS_CFG = [
@@ -435,7 +351,6 @@ def run_mcmc(image_obs, bg_rms, theta_E_init, src_amp,
                              'n_iterations': CFG_MCMC['pso_iterations']}],
                 ])
                 kr_candidate = fseq.best_fit()
-                # Calcular log-verosimilitud de esta solución
                 logL = float(fseq.fit_sequence([['PSO',{'sigma_scale':0.01,
                     'n_particles':2,'n_iterations':1}]])[0][0])
             except Exception as _e:
@@ -468,8 +383,6 @@ def run_mcmc(image_obs, bg_rms, theta_E_init, src_amp,
     print(f"    Mejor PSO: θE={kr['kwargs_lens'][0].get('theta_E',0):.4f} "
           f"γ={kr['kwargs_lens'][0].get('gamma',0):.4f} físico={best_physical}")
 
-    # ── 3. MCMC desde la mejor solución PSO ──────────────────────
-    # Usar el mejor resultado del PSO como init del MCMC
     _kl_best = kr['kwargs_lens']
     _ks_best = kr['kwargs_source']
 
@@ -530,7 +443,6 @@ def run_mcmc(image_obs, bg_rms, theta_E_init, src_amp,
         print(f"    [MCMC] falló: {e}. Usando mejor PSO.")
         chain_list = []
 
-    # ── 4. Extraer cadenas ────────────────────────────────────────
     scalars={}; cs=None; pn=[]
     for entry in reversed(chain_list):
         try:
@@ -554,7 +466,6 @@ def run_mcmc(image_obs, bg_rms, theta_E_init, src_amp,
     for j,p in enumerate(kr.get('kwargs_source',[])):
         for k,v in p.items(): scalars[f'src{j}_{k}']=float(v)
 
-    # ── 5. Imagen ajustada ────────────────────────────────────────
     try:
         im_fit=ImageModel(ImageData(**kw_data),
                           PSF(psf_type='GAUSSIAN',fwhm=fwhm,pixel_size=pixel_scale),
@@ -565,7 +476,6 @@ def run_mcmc(image_obs, bg_rms, theta_E_init, src_amp,
     except Exception as e:
         print(f"    im_fit falló: {e}"); im_fit=np.zeros_like(image_obs)
 
-    # ── 6. Curva crítica ──────────────────────────────────────────
     cc_data=None
     try:
         lm_fit=LensModel(['EPL','SHEAR']); lm_ext=LensModelExtensions(lm_fit)
@@ -588,17 +498,11 @@ def _delta(fitted, true_val):
     except: return float('nan'), float('nan')
 
 
-# ╔══════════════════════════════════════════════════════════════════╗
-# ║   LOOP PRINCIPAL                                                ║
-# ╚══════════════════════════════════════════════════════════════════╝
-
 all_rows=[]; _nan=float('nan')
 
 for sys_idx, fits_path in enumerate(fits_files):
     sys_id=fits_path.stem
-    print(f"\n{'='*60}")
     print(f"  Sistema {sys_idx+1}/{len(fits_files)}: {sys_id}")
-    print(f"{'='*60}")
 
     with fits.open(fits_path, memmap=False) as hdul:
         cube   = np.asarray(hdul['FULL_OBS'].data, dtype=np.float32)
@@ -616,7 +520,7 @@ for sys_idx, fits_path in enumerate(fits_files):
     band_rows=[]
 
     for band in BANDS_TO_RUN:
-        print(f"\n  ── Banda {band.upper()} ──")
+        print(f"\n  Banda {band.upper()}")
         t_band=time.time()
 
         img=_get_band_image(cube,band)
@@ -651,7 +555,6 @@ for sys_idx, fits_path in enumerate(fits_files):
             sx_fit  =scalars.get('src0_center_x',_nan)
             sy_fit  =scalars.get('src0_center_y',_nan)
 
-            # Extracción robusta de sigmas
             sig_tE=_extract_sigma(scalars,'theta_E')
             sig_e1=_extract_sigma(scalars,'e1')
             sig_e2=_extract_sigma(scalars,'e2')
@@ -672,9 +575,6 @@ for sys_idx, fits_path in enumerate(fits_files):
             if cc_data is not None:
                 np.savez_compressed(img_dir/f"critical_curves_banda_{band}.npz",**cc_data)
 
-            # ── Guardar kwargs del best fit para ModelPlot ────────
-            # Necesario para generar los 6 paneles (Observed, Reconstructed,
-            # Residuals, Source, Convergence, Magnification) en PLOT_SLSIM.py
             try:
                 import json as _json
                 def _to_serializable(obj):
@@ -703,7 +603,7 @@ for sys_idx, fits_path in enumerate(fits_files):
             except Exception as _je:
                 print(f"    [kwargs_fit] no se pudo guardar: {_je}")
 
-        print(f"  ── Banda {band.upper()} lista en {time.time()-t_band:.1f}s ──")
+        print(f"  Banda {band.upper()} lista en {time.time()-t_band:.1f}s")
 
         band_rows.append({
             'banda':band,'theta_E_obs':tE_obs,'es_anillo':es_anillo,
@@ -721,8 +621,7 @@ for sys_idx, fits_path in enumerate(fits_files):
             'src_x_fit':sx_fit,'src_y_fit':sy_fit,
         })
 
-    # ── Leer valores verdaderos del header ────────────────────────
-    print(f"\n  Leyendo valores verdaderos del FITS...")
+    print("\n  Leyendo valores verdaderos del FITS...")
     theta_E_true=float(header.get('REIN',   _nan))
     zlens_true  =float(header.get('ZLENS',  _nan))
     zsrc_true   =float(header.get('ZSRC',   _nan))
@@ -730,10 +629,8 @@ for sys_idx, fits_path in enumerate(fits_files):
     src_y_true  =float(header.get('SRCY',  0.0))
     veldisp_true=float(header.get('VELDISP',_nan))
 
-    # ── Construir tabla de comparación ───────────────────────────
     print(f"\n  {'Banda':<5} {'θE_true':>8} {'θE_obs':>8} {'Δobs':>7} "
           f"{'θE_fit':>8} {'σ':>6} {'Δfit':>7} {'e1_fit':>8}")
-    print(f"  {'─'*70}")
 
     for r in band_rows:
         d_obs_abs,d_obs_rel=_delta(r['theta_E_obs'],theta_E_true)
@@ -745,7 +642,7 @@ for sys_idx, fits_path in enumerate(fits_files):
         d_sx,_=_delta(r['src_x_fit'],src_x_true)
         d_sy,_=_delta(r['src_y_fit'],src_y_true)
 
-        def _fv(v): 
+        def _fv(v):
             try: return f"{float(v):.4f}" if not np.isnan(float(v)) else "  NaN"
             except: return "  N/A"
         print(f"  {r['banda']:<5} {_fv(theta_E_true):>8} {_fv(r['theta_E_obs']):>8} "
@@ -755,15 +652,12 @@ for sys_idx, fits_path in enumerate(fits_files):
 
         full_row={
             'sistema':sys_id,'banda':r['banda'],
-            # Verdaderos del FITS header
             'theta_E_true':theta_E_true,'zlens_true':zlens_true,'zsrc_true':zsrc_true,
             'src_x_true':src_x_true,'src_y_true':src_y_true,'veldisp_true':veldisp_true,
-            # Detección del anillo
             'theta_E_obs':r['theta_E_obs'],'err_obs_arcsec':d_obs_abs,'err_obs_rel':d_obs_rel,
             'es_anillo':r['es_anillo'],'snr_anillo':r['snr_anillo'],
             'circularidad':r['circularidad'],'ridge_coverage':r['ridge_coverage'],
             'shape_fit':r['shape_fit'],'excentricidad':r['excentricidad'],'contraste':r['contraste'],
-            # MCMC
             'theta_E_fit':r['theta_E_fit'],'theta_E_sigma':r['theta_E_sigma'],
             'err_fit_arcsec':d_fit_abs,'err_fit_rel':d_fit_rel,
             'e1_fit':r['e1_fit'],'e1_sigma':r['e1_sigma'],'err_e1':d_e1,
@@ -778,13 +672,10 @@ for sys_idx, fits_path in enumerate(fits_files):
 
     df_sys=pd.DataFrame(all_rows[-len(band_rows):])
     df_sys.to_csv(tab_dir/"comparacion_todas_bandas.csv",index=False)
-    print(f"\n  comparacion_todas_bandas.csv guardado")
+    print("\n  comparacion_todas_bandas.csv guardado")
 
-# ── Tabla global ──────────────────────────────────────────────────
 df_global=pd.DataFrame(all_rows)
 df_global.to_csv(SAVE_ROOT/"GLOBAL_comparacion.csv",index=False)
 
-print(f"\n{'='*60}")
 print(f"  COMPLETADO — {len(fits_files)} sistemas × {len(BANDS_TO_RUN)} bandas")
 print(f"  GLOBAL_comparacion.csv: {len(all_rows)} filas")
-print(f"{'='*60}")

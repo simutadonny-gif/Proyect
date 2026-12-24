@@ -1,28 +1,4 @@
-"""
-LENS_SYNTH_GEN_1_0.py
-======================
-Generator of synthetic gravitational lens systems using lenstronomy.
-
-Philosophy:
-  - Generates systems with the SAME file structure as the curated SLSim
-    dataset (FITS with PRIMARY/FULL_OBS/RING_ONLY/PARAMS extensions), so
-    that it is compatible with RING_DETECT_1_0.py and PLOT_DETECT.py without
-    modifying them.
-  - Unlike the curated dataset (visually selected to look
-    "pretty"), this generator SAMPLES randomly over wide
-    physical ranges -- it includes partial rings, weak signal, realistic PSF,
-    and noise. The goal is for a CNN trained here to generalize to
-    ANY lens image, not just clean rings.
-  - The 100 curated SLSim systems are reserved as the
-    VALIDATION set (already well characterized with RING_DETECT), and are
-    not used for training.
-
-Saved ground-truth labels (for training the CNN):
-  theta_E, shear (gamma1,gamma2 and magnitude+PA), mass ellipticity
-  (e1,e2 and magnitude+PA), source position, redshifts, light profiles.
-"""
-
-import os, time, json
+import os, time
 import numpy as np
 import pandas as pd
 from pathlib import Path
@@ -35,101 +11,52 @@ from lenstronomy.Data.imaging_data import ImageData
 from lenstronomy.Data.psf import PSF
 from lenstronomy.Util import util
 
-# ╔══════════════════════════════════════════════════════════════════╗
-# ║   SECTION 1 — CONFIGURATION (edit here, no abstractions)          ║
-# ╚══════════════════════════════════════════════════════════════════╝
 
-# [FIXED] Image geometry — same as the curated SLSim dataset, so
-# that RING_DETECT_1_0.py works without changes on these systems.
 NUM_PIX     = 201
-PIXEL_SCALE = 0.1          # arcsec/pixel
+PIXEL_SCALE = 0.1
 BANDS       = ['g', 'r', 'i', 'z', 'y']
 
-# [EDITABLE] How many systems to generate and where to save them.
-# Two-stage plan (see chat message for more context):
-#   Pilot stage: N_SYSTEMS=2000  -> validates that the CNN training
-#     loop works end to end before investing hours of
-#     compute time on the large set.
-#   Final stage: N_SYSTEMS=25000 (or more) -> the real training set.
 N_SYSTEMS  = 40000
-# Path relative to where you run the script (with sbatch, that's ~/lensgrav/7)
 OUTPUT_DIR = Path("lens_synth_output")
 SEED       = 42
 
-# [EDITABLE] CPU cores to use in parallel. Generation is 100% CPU
-# (lenstronomy does not use GPU), so this does NOT compete with training
-# of the network. Set N_WORKERS=1 to disable parallelism (easier to
-# debug if something fails). If you run this under Slurm with --cpus-per-task,
-# it adjusts automatically to that value; otherwise it uses the default below (e.g. on your Mac).
 N_WORKERS = int(os.environ.get("SLURM_CPUS_PER_TASK", 8))
 
-# ── Sampling ranges (priors) — ALL directly editable ──────
 
-# Einstein radius [arcsec]. Wider range than the curated dataset
-# (0.5"-2.1") to force the network to generalize at the extremes.
 THETA_E_RANGE = (0.30, 3.20)
 
-# Ellipticity of the MASS (what really shapes the ring).
-# Uniform magnitude + uniform position angle [0°,180°).
 ELL_MASS_MAG_RANGE = (0.0, 0.30)
 
-# External shear: magnitude + position angle.
 SHEAR_MAG_RANGE = (0.0, 0.12)
 
-# Source offset, as a FRACTION of theta_E. Small values give
-# nearly complete rings; large values give partial arcs or no
-# useful image — both cases should be represented in training.
-SRC_OFFSET_FRAC_RANGE       = (0.0, 0.55)   # typical case (visible ring/arc)
-PROB_SRC_OFFSET_GRANDE      = 0.15          # fraction of "difficult" systems
+SRC_OFFSET_FRAC_RANGE       = (0.0, 0.55)
+PROB_SRC_OFFSET_GRANDE      = 0.15
 SRC_OFFSET_FRAC_RANGE_DIFICIL = (0.55, 1.30)
 
-# Sersic light profiles (early-type elliptical lens; more compact source)
 REFF_LENS_RANGE    = (0.40, 1.40)
 N_SERSIC_LENS_RANGE = (2.5, 5.5)
 REFF_SOURCE_RANGE  = (0.05, 0.45)
 N_SERSIC_SOURCE_RANGE = (0.5, 2.5)
-ELL_LIGHT_MAG_RANGE = (0.0, 0.35)   # light ellipticity (lens and source)
+ELL_LIGHT_MAG_RANGE = (0.0, 0.35)
 
-# Redshifts (saved as metadata; not used for rendering with
-# lenstronomy since theta_E is sampled directly)
 ZLENS_RANGE = (0.20, 0.90)
-ZSRC_BUFFER_RANGE = (0.30, 1.80)    # zsrc = zlens + buffer
+ZSRC_BUFFER_RANGE = (0.30, 1.80)
 
-# PSF: mix of delta PSF (like the curated dataset) and realistic
-# Gaussian PSF, so the network does not depend on having a perfect PSF.
 PROB_PSF_DELTA   = 0.25
-PSF_FWHM_RANGE   = (0.05, 1.00)     # arcsec, if not delta
+PSF_FWHM_RANGE   = (0.05, 1.00)
 
-# Noise: mix of noise-free (like the curated dataset) and realistic
-# noise (Poisson + sky background), approximating the Rubin/LSST regime.
-# ZEROPOINT_MAG = 27.0 was empirically VERIFIED (it is not an assumption):
-# it was derived by comparing lens_flux = FULL_OBS-RING_ONLY against mag_lens in
-# two real systems from the curated SLSim dataset (zp=27.00 and zp=26.98 in the
-# 5 bands) -- the lens galaxy is never lensed, so its observed flux
-# is compared directly against its real magnitude with no magnification ambiguity.
-# *** SKY_MAG_RANGE and EXPTIME_RANGE ARE still approximate: the
-# *** real dataset is noise-free (NOISE=False), so there is no way to derive the
-# *** real noise model from it. If you get the real noise/exptime
-# *** specs for Rubin, this needs to be updated.
 PROB_NOISE_FREE   = 0.30
-ZEROPOINT_MAG     = 27.00           # empirically verified, see above
-SKY_MAG_RANGE     = (20.0, 22.5)    # sky background brightness [mag/arcsec^2] -- APPROX.
-EXPTIME_RANGE     = (15.0, 60.0)    # seconds -- APPROX.
+ZEROPOINT_MAG     = 27.00
+SKY_MAG_RANGE     = (20.0, 22.5)
+EXPTIME_RANGE     = (15.0, 60.0)
 
-# Base magnitudes per band (approx. red elliptical-type lens, source
-# with more varied color). Offsets relative to a sampled base magnitude.
 MAG_LENS_BASE_RANGE = (19.5, 23.5)
 MAG_LENS_COLOR_OFFSET = {'g': +1.6, 'r': +0.8, 'i': 0.0, 'z': -0.3, 'y': -0.5}
 MAG_SRC_BASE_RANGE  = (20.5, 23.0)
 MAG_SRC_COLOR_OFFSET = {'g': -0.3, 'r': -0.1, 'i': 0.0, 'z': +0.1, 'y': +0.2}
 
 
-# ╔══════════════════════════════════════════════════════════════════╗
-# ║   SECTION 2 — PARAMETER SAMPLING                                  ║
-# ╚══════════════════════════════════════════════════════════════════╝
-
 def _sample_ellip_components(mag_range, rng):
-    """Samples (e1,e2) or (gamma1,gamma2) from uniform magnitude+PA."""
     mag = rng.uniform(*mag_range)
     pa_deg = rng.uniform(0.0, 180.0)
     phi = np.deg2rad(pa_deg)
@@ -139,7 +66,6 @@ def _sample_ellip_components(mag_range, rng):
 
 
 def sample_system_params(rng, sys_id):
-    """Samples all physical parameters of a synthetic system."""
     theta_E = rng.uniform(*THETA_E_RANGE)
 
     e1_m, e2_m, ell_m, ell_m_PA = _sample_ellip_components(ELL_MASS_MAG_RANGE, rng)
@@ -192,22 +118,12 @@ def sample_system_params(rng, sys_id):
     }
 
 
-# ╔══════════════════════════════════════════════════════════════════╗
-# ║   SECTION 3 — RENDERING WITH LENSTRONOMY                          ║
-# ╚══════════════════════════════════════════════════════════════════╝
-
 def _mag_to_amp(mag, zeropoint, R_sersic):
-    """Approximate magnitude -> Sersic amplitude conversion (total flux ~ amp).
-    Simple approximation to get a reasonable physical order of magnitude;
-    it is not an exact Rubin photometric conversion."""
     flux_total = 10 ** (-0.4 * (mag - zeropoint))
     return flux_total / (2 * np.pi * R_sersic ** 2 * 1.5)
 
 
 def _make_grid_compat(num_pix, delta_pix):
-    """Compatible with new (num_pix/delta_pix) and old
-    (numPix/deltapix) versions of lenstronomy.Util.util.make_grid_with_coordtransform
-    -- the name of these arguments changed between library versions."""
     try:
         return util.make_grid_with_coordtransform(num_pix=num_pix, delta_pix=delta_pix)
     except TypeError:
@@ -215,8 +131,6 @@ def _make_grid_compat(num_pix, delta_pix):
 
 
 def build_render_objects():
-    """Builds once the grid/lens objects that do not change
-    between systems (speeds up bulk generation)."""
     _, _, ra0, dec0, _, _, Mpix2coord, _ = _make_grid_compat(NUM_PIX, PIXEL_SCALE)
     data_class = ImageData(image_data=np.zeros((NUM_PIX, NUM_PIX)),
                            ra_at_xy_0=ra0, dec_at_xy_0=dec0,
@@ -225,7 +139,6 @@ def build_render_objects():
 
 
 def render_system(params, data_class, rng):
-    """Renders FULL_OBS and RING_ONLY in the 5 bands for a system."""
     lens_model_class = LensModel(lens_model_list=['SIE', 'SHEAR'])
     kwargs_lens = [
         {'theta_E': params['theta_E'], 'e1': params['e1_m'], 'e2': params['e2_m'],
@@ -282,10 +195,6 @@ def render_system(params, data_class, rng):
     return full_cube, ring_cube
 
 
-# ╔══════════════════════════════════════════════════════════════════╗
-# ║   SECTION 4 — SAVING TO FITS (same structure as SLSim)            ║
-# ╚══════════════════════════════════════════════════════════════════╝
-
 def save_system_fits(path, params, full_cube, ring_cube):
     hdr = fits.Header()
     hdr['DATASET']  = 'SYNTH_LENSTRONOMY'
@@ -318,14 +227,7 @@ def save_system_fits(path, params, full_cube, ring_cube):
     hdul.writeto(path, overwrite=True)
 
 
-# ╔══════════════════════════════════════════════════════════════════╗
-# ║   SECTION 5 — MAIN LOOP (parallelized by processes)               ║
-# ╚══════════════════════════════════════════════════════════════════╝
-
 def _generar_uno(args):
-    """Generates and saves ONE system. Each process builds its own
-    lenstronomy objects (they are not easily shareable between processes)
-    and uses its own independent random generator."""
     idx, base_seed = args
     rng = np.random.default_rng(base_seed + idx)
     data_class = build_render_objects()
@@ -343,16 +245,7 @@ if __name__ == "__main__":
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     tasks = [(i, SEED) for i in range(N_SYSTEMS)]
-    # Reports every 1% of progress (instead of 5%) and forces flush=True on each
-    # print -- without this, when redirecting stdout to a file (as Slurm does),
-    # Python uses block buffering instead of line buffering, and "tail -f" appears
-    # frozen for long stretches and then jumps several lines at once.
     REPORT_EVERY = max(1, N_SYSTEMS // 100)
-    # Every CHECKPOINT_EVERY systems, the PARTIAL manifest is flushed to disk.
-    # Without this, the manifest was only written at the end: if the job hits
-    # the --time limit halfway through, the FITS files remain on disk but ALL
-    # labels are lost (and without labels, the FITS files are useless for training).
-    # With the checkpoint, you lose at most the last CHECKPOINT_EVERY rows.
     CHECKPOINT_EVERY = max(REPORT_EVERY, 1000)
     manifest_path = OUTPUT_DIR / "manifest_synth.csv"
 
