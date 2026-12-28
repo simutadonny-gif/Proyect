@@ -4,7 +4,7 @@ Análisis exploratorio de las remesas familiares reportadas por el Banco de
 México (Sistema de Información Económica), con foco en Chiapas y su
 comparación con el resto de los estados.
 
-**Estado del proyecto:** completo ✅ — tendencia nacional vs. Chiapas,
+**Estado del proyecto:** completo — tendencia nacional vs. Chiapas,
 estacionalidad y ranking de los 32 estados, todo con datos reales de la API
 de Banxico (2003-2026).
 
@@ -36,16 +36,6 @@ cp config.example.json config.json   # y pega ahí tu token de Banxico
 jupyter notebook notebooks/analisis_remesas.ipynb
 ```
 
-## Estructura
-
-```
-portafolio-remesas/
-├── src/banxico_api.py       # cliente para la API del SIE
-├── notebooks/               # análisis exploratorio
-├── data/                    # datos descargados (no se sube a git)
-├── config.example.json      # plantilla de configuración (el token real va en config.json, ignorado por git)
-└── requirements.txt
-```
 
 ## Hallazgos principales
 
@@ -55,4 +45,4 @@ portafolio-remesas/
 - Estacionalidad modesta: el primer trimestre del año es consistentemente el más bajo (~90% del promedio anual).
 - Ranking nacional (trimestre más reciente): **Guanajuato, Michoacán y Jalisco** reciben más remesas en términos absolutos; **Chiapas ocupa el 4º lugar** (6.65% del total nacional), por encima de la Ciudad de México y el Estado de México.
 
-![Tendencia](data/preview_tendencia.png)
+
